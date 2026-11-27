@@ -1,50 +1,100 @@
 <script lang="ts">
-	// import { Plot, BarY, RectY, RuleY } from 'svelteplot';
+	import { untrack } from 'svelte';
 	import { slide } from 'svelte/transition';
+	import { daysSinceLastUpgrade, liveHealth } from '#lib/health.remote.js';
+	import type { HealthSnapshot } from '#lib/health.remote.js';
+	import HistoryBars from './HistoryBars.svelte';
 
-	let { datas } = $props();
-
+	const HISTORY = 60;
 	const name = 'PI';
-	let uptime: number | string = $state(0);
-	let lastMaj: number | string = $state(0);
-	// let cpu = $state([30, 40, 60, 80, 20, 20, 30, 20, 40, 50, 30, 40, 30]);
-	// let ram = $state([]);
-	// let disques = $state([]);
+
+	const health = liveHealth();
+	const lastUpgrade = daysSinceLastUpgrade();
+
+	let history: HealthSnapshot[] = $state.raw([]);
 
 	$effect(() => {
-		setInterval(fetchData, 1);
+		const snapshot = health.current;
+		if (!snapshot) return;
+		untrack(() => {
+			history = [...history, snapshot].slice(-HISTORY);
+		});
 	});
 
+	const latest = $derived(history.at(-1));
 
+	const formatUptime = (seconds: number) => {
+		const d = Math.floor(seconds / 86400);
+		const h = Math.floor((seconds % 86400) / 3600);
+		const m = Math.floor((seconds % 3600) / 60);
+		return d > 0 ? `${d}j ${h}h` : `${h}h ${m}min`;
+	};
 
-	const fetchData = () => {}
-
+	const formatGiB = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1)} Go`;
 </script>
 
-<div
-	class="flex flex-col fixed top-20 right-0 bg-rause-60 w-80"
+<aside
+	class="fixed top-20 right-0 flex w-80 flex-col gap-3 bg-rause-60 p-4"
 	transition:slide={{ duration: 500, axis: 'x' }}
 >
-	<h2 class="text-5xl text-center">{name}</h2>
-	<ul>
-		<li><p>uptime: {uptime}j</p></li>
-		<li><p>Dernière maj: {lastMaj}j</p></li>
-		<!-- <li class="flex flex-row">
-			<p>CPU</p>
-			 <Plot grid>
-                <RuleY data={[0]}/>
-                <BarY data={cpu} y="%"/>
-            </Plot>
-			<Plot height={300} grid marginLeft={40}>
-				<RectY />
-				<RuleY data={[0]} />
-			</Plot>
-			<p>{cpu[cpu.length - 1]}%</p>
-		</li> -->
-		<!-- <li class="flex flex-row">
-			<p>RAM</p>
-			<p>{ram[ram.length - 1]}%</p>
-		</li> -->
-		<!-- <li></li> -->
+	<div class="flex items-center justify-between">
+		<h2 class="text-5xl">{name}</h2>
+		<span
+			class="h-3 w-3 rounded-full {health.connected ? 'bg-feuille' : 'bg-gray-500'}"
+			title={health.connected ? 'Connecté' : 'Déconnecté'}
+		></span>
+	</div>
+
+	{#if health.error}
+		<p class="rounded bg-white/70 p-2 text-sm">
+			Connexion perdue.
+			<button class="font-bold underline" onclick={() => health.reconnect()}>Réessayer</button>
+		</p>
+	{/if}
+
+	<ul class="flex flex-col gap-1">
+		<li>
+			Uptime : {latest?.uptimeEnSec != null ? formatUptime(latest.uptimeEnSec) : '—'}
+		</li>
+		<li>
+			Dernière maj :
+			{#if lastUpgrade.current != null}
+				il y a {lastUpgrade.current}j
+			{:else if lastUpgrade.loading}
+				…
+			{:else}
+				—
+			{/if}
+		</li>
+		{#if latest?.disk}
+			<li>
+				Disque : {Math.round(latest.disk.usedPercent)}% ({formatGiB(latest.disk.freeBytes)} libres)
+			</li>
+		{/if}
 	</ul>
-</div>
+
+	<HistoryBars
+		label="CPU"
+		unit="%"
+		slots={HISTORY}
+		warnAt={90}
+		values={history.map((s) => s.cpuPercent)}
+	/>
+	<HistoryBars
+		label="Température"
+		unit="°C"
+		slots={HISTORY}
+		warnAt={80}
+		values={history.map((s) => s.cpuTempC)}
+	/>
+	<HistoryBars
+		label="Mémoire"
+		unit="%"
+		slots={HISTORY}
+		warnAt={90}
+		values={history.map((s) => s.memory?.usedPercent ?? null)}
+		display={latest?.memory
+			? `${formatGiB(latest.memory.totalBytes - latest.memory.availableBytes)} / ${formatGiB(latest.memory.totalBytes)}`
+			: undefined}
+	/>
+</aside>
